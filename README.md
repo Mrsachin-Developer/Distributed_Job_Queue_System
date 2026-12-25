@@ -6,6 +6,9 @@
   <img src="https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" />
   <img src="https://img.shields.io/badge/Prisma-2D3748?style=for-the-badge&logo=prisma&logoColor=white" />
   <img src="https://img.shields.io/badge/Prometheus-E6522C?style=for-the-badge&logo=prometheus&logoColor=white" />
+  <img src="https://img.shields.io/badge/React-61DAFB?style=for-the-badge&logo=react&logoColor=black" />
+  <img src="https://img.shields.io/badge/Vite-646CFF?style=for-the-badge&logo=vite&logoColor=white" />
+  <img src="https://img.shields.io/badge/Tailwind_CSS-38BDF8?style=for-the-badge&logo=tailwindcss&logoColor=white" />
 </p>
 
 # ⚡ Distributed Job Queue System
@@ -29,6 +32,7 @@ A **production-oriented distributed job queue** built from scratch, designed to 
 - [Distributed Worker Coordination](#-distributed-worker-coordination)
 - [Fault Tolerance & Recovery](#-fault-tolerance--recovery)
 - [Observability Stack](#-observability-stack)
+- [Frontend Dashboard (QueueForge)](#-frontend-dashboard-queueforge)
 - [Benchmark Suite](#-benchmark-suite)
 - [Getting Started](#-getting-started)
 - [Configuration](#-configuration)
@@ -184,7 +188,31 @@ This routing approach aims to provide:
 | **Failure Spike Alerting** | Sliding-window (3-min) failure rate detection with auto-resolve |
 | **JSON Metrics API** | Cached (3s TTL) metrics endpoint for dashboards |
 
-### 🏋️ Benchmark Suite
+### 🖥 Frontend Dashboard (QueueForge)
+
+A lightweight, dark-themed React dashboard in `Frontend/` built to showcase the live distributed queue and deploy independently (e.g., Vercel or Netlify).
+
+### Views & Features
+
+| View | What It Does |
+|---|---|
+| **Overview** | KPI cards (Processed, Active Processing, Queue Depth, DLQ/Failed), real-time queue depth area chart, processed-by-type bar chart, **12-partition priority queue matrix** (`high`/`medium`/`low` × `0–3`) showing live depth, worker lease owner, and TTL countdown, active worker cluster strip, and failure-spike alert banner when `alert:failure_spike` is `firing`. |
+| **Jobs Explorer** | Table of PostgreSQL-persisted jobs with status pills & live counts, priority filter, search across Job ID / `userId` / job type, copyable IDs, and computed partition badges (`p:0`–`p:3`). Clicking any row opens a **Job Inspector Drawer** with the execution timeline, retry progress bar, last error message, and pretty-printed JSON payload. |
+| **Enqueue Studio** | Submit single jobs (`POST /jobs`) or batches (`POST /jobs/batch`) with presets (`EMAIL`, `IMAGE`, `benchmark`), batch size & priority mix sliders, JSON validation, and **live consistent-hash routing preview** (mirrors `shared/utils/partition.ts` so typing a `userId` shows the exact target Redis list in real time). Surfaces `429` rate-limit and backpressure responses clearly. |
+| **Architecture & Telemetry** | Visual system pipeline diagram, 7-step exactly-once breakdown, copyable `curl` commands for every endpoint, and a collapsible raw inspector for `GET /metrics/json` and Prometheus `GET /metrics`. |
+
+### How It Works
+
+1. **Auto-Polling:** Polls `GET /metrics/overview` and `GET /jobs` every **3 seconds** (pause/resume or manual refresh from the top bar) and keeps a rolling 20-point window for the queue depth chart.
+2. **Configurable API URL:** Reads `VITE_API_URL` at build time (defaulting to `http://localhost:3000`) and lets you override the backend URL at runtime from the top-bar Settings popover without rebuilding.
+3. **Honest Live vs. Demo Mode:**
+   - **Live Mode:** Connects directly to your running Express API, Redis, and PostgreSQL stack.
+   - **Demo Mode:** If the backend is unreachable (for example, when previewing the deployed frontend before spinning up Redis/Postgres), it displays an `Offline` banner with a **Retry** button and a one-click **Try Demo Mode** option powered by an in-browser simulation (`DemoStore`) so reviewers can still explore every view and enqueue simulated jobs.
+4. **Deployment-Ready:** Includes `Frontend/vercel.json` for SPA rewrites and `Frontend/.env.example` for `VITE_API_URL`. Pair with `REDIS_URL` and `CORS_ORIGIN` on your backend host.
+
+---
+
+## 🏋️ Benchmark Suite
 | Feature | Implementation |
 |---|---|
 | **Load Generator** | Configurable job count, batch size, priority distribution |
@@ -204,6 +232,7 @@ This routing approach aims to provide:
 | **Queue / Cache** | Redis 5.11 | Job queues, locks, metrics, rate limiting |
 | **Monitoring** | Prometheus + prom-client | Time-series metrics & alerting |
 | **DB Adapter** | @prisma/adapter-pg | Connection pooling via `pg` driver |
+| **Frontend** | React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + Recharts | Real-time showcase dashboard (QueueForge) |
 
 ---
 
@@ -267,7 +296,26 @@ Backend/
 │   └── prometheus.yml             # Scrape config (API + Worker targets)
 │
 └── prisma/
-    └── schema.prisma              # Database schema with 7 indexes
+    └── schema.prisma              # Database schema with 7 composite indexes
+
+Frontend/
+├── src/
+│   ├── App.tsx                    # Root layout, 3s polling, Live/Demo state
+│   ├── lib/
+│   │   ├── api.ts                 # Typed REST client + configurable API URL
+│   │   ├── demoData.ts            # In-browser DemoStore simulation
+│   │   ├── partition.ts           # Mirrors consistent-hash routing (hash % 4)
+│   │   └── types.ts               # Shared TypeScript interfaces
+│   └── components/
+│       ├── TopNav.tsx             # Navigation, Live/Demo pill, API URL settings
+│       ├── OverviewView.tsx       # KPIs, charts, 12-partition lease matrix
+│       ├── JobsView.tsx           # Searchable & filterable job explorer table
+│       ├── JobInspectorDrawer.tsx # Slide-over job timeline & JSON payload drawer
+│       ├── EnqueueView.tsx        # Single & batch job studio + hash preview
+│       ├── ArchitectureView.tsx   # Pipeline diagram, curl snippets, telemetry
+│       └── Badges.tsx             # Status/priority badges & formatters
+├── .env.example                   # VITE_API_URL template
+└── vercel.json                    # SPA rewrite config for Vercel deployment
 ```
 
 ---
@@ -349,8 +397,17 @@ model Job {
 }
 ```
 
+### `GET /jobs` — List Persisted Jobs
+Supports optional query params: `status` (`QUEUED`, `PROCESSING`, `COMPLETED`, `DLQ`), `priority` (`HIGH`, `MEDIUM`, `LOW`), `userId`, `search`, and `limit` (default `50`, max `200`). Returns matching `jobs`, status `counts`, and `total`.
+
+### `GET /jobs/:id` — Get Single Job Details
+Returns the full persisted job record (payload, attempts, workerId, timestamps, errorMessage) or `404` if not found.
+
 ### `GET /metrics` — Prometheus Scrape Endpoint
 ### `GET /metrics/json` — JSON Metrics (3s cache)
+### `GET /metrics/overview` — Combined Dashboard Snapshot
+Aggregates Redis metrics, active workers, alert state (`alert:failure_spike`), all 12 queue partitions with depth/owner/lease TTL, DB job counts by status, and backpressure state in a single response.
+
 ### `GET /health` — Redis Health Check
 
 ---
@@ -522,6 +579,30 @@ scrape_configs:
 
 ---
 
+## 🖥 Frontend Dashboard (QueueForge)
+
+A lightweight, dark-themed React dashboard in `Frontend/` built to showcase the live distributed queue and deploy independently (e.g., Vercel or Netlify).
+
+### Views & Features
+
+| View | What It Does |
+|---|---|
+| **Overview** | KPI cards (Processed, Active Processing, Queue Depth, DLQ/Failed), real-time queue depth area chart, processed-by-type bar chart, **12-partition priority queue matrix** (`high`/`medium`/`low` × `0–3`) showing live depth, worker lease owner, and TTL countdown, active worker cluster strip, and failure-spike alert banner when `alert:failure_spike` is `firing`. |
+| **Jobs Explorer** | Table of PostgreSQL-persisted jobs with status pills & live counts, priority filter, search across Job ID / `userId` / job type, copyable IDs, and computed partition badges (`p:0`–`p:3`). Clicking any row opens a **Job Inspector Drawer** with the execution timeline, retry progress bar, last error message, and pretty-printed JSON payload. |
+| **Enqueue Studio** | Submit single jobs (`POST /jobs`) or batches (`POST /jobs/batch`) with presets (`EMAIL`, `IMAGE`, `benchmark`), batch size & priority mix sliders, JSON validation, and **live consistent-hash routing preview** (mirrors `shared/utils/partition.ts` so typing a `userId` shows the exact target Redis list in real time). Surfaces `429` rate-limit and backpressure responses clearly. |
+| **Architecture & Telemetry** | Visual system pipeline diagram, 7-step exactly-once breakdown, copyable `curl` commands for every endpoint, and a collapsible raw inspector for `GET /metrics/json` and Prometheus `GET /metrics`. |
+
+### How It Works
+
+1. **Auto-Polling:** Polls `GET /metrics/overview` and `GET /jobs` every **3 seconds** (pause/resume or manual refresh from the top bar) and keeps a rolling 20-point window for the queue depth chart.
+2. **Configurable API URL:** Reads `VITE_API_URL` at build time (defaulting to `http://localhost:3000`) and lets you override the backend URL at runtime from the top-bar Settings popover without rebuilding.
+3. **Honest Live vs. Demo Mode:**
+   - **Live Mode:** Connects directly to your running Express API, Redis, and PostgreSQL stack.
+   - **Demo Mode:** If the backend is unreachable (for example, when previewing the deployed frontend before spinning up Redis/Postgres), it displays an `Offline` banner with a **Retry** button and a one-click **Try Demo Mode** option powered by an in-browser simulation (`DemoStore`) so reviewers can still explore every view and enqueue simulated jobs.
+4. **Deployment-Ready:** Includes `Frontend/vercel.json` for SPA rewrites and `Frontend/.env.example` for `VITE_API_URL`. Pair with `REDIS_URL` and `CORS_ORIGIN` on your backend host.
+
+---
+
 ## 🏋️ Benchmark Suite
 
 The built-in benchmark suite generates realistic load and measures end-to-end throughput:
@@ -622,6 +703,22 @@ npm run worker
 npm run benchmark
 ```
 
+### Running the Frontend Dashboard
+
+```bash
+# Terminal 5: Start the QueueForge UI
+cd ../Frontend
+npm install
+npm run dev
+# Dashboard available at http://localhost:5173
+```
+
+### Deploying the Frontend
+
+1. Deploy `Frontend/` to Vercel or Netlify (`Frontend/vercel.json` handles SPA routing).
+2. Set `VITE_API_URL` in your frontend host to your deployed backend URL (see `Frontend/.env.example`).
+3. Set `REDIS_URL` and `CORS_ORIGIN` (your deployed frontend origin, or `*`) on your backend host.
+
 ### Running with Prometheus
 
 ```bash
@@ -640,9 +737,12 @@ cd prometheus
 | Variable | Default | Description |
 |---|---|---|
 | `DATABASE_URL` | — | PostgreSQL connection string |
+| `REDIS_URL` | `redis://localhost:6379` | Redis connection string |
+| `CORS_ORIGIN` | `*` | Allowed origin for browser/frontend requests |
 | `PORT` | `3000` | API server port |
 | `WORKER_METRICS_PORT` | `3001` | Worker Prometheus metrics port |
 | `API_URL` | `http://localhost:3000/jobs/batch` | Benchmark target URL |
+| `VITE_API_URL` | `http://localhost:3000` | Frontend API base URL (`Frontend/.env`) |
 
 ### Tunable Constants
 

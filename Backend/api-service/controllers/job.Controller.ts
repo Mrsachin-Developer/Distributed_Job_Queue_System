@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
 import prisma from "../dbclient";
 import { addJobToQueue } from "../queue/jobQueue";
-import { JobPriority } from "../../generated/prisma/index";
+import { JobPriority, JobStatus } from "../../generated/prisma/index";
 import { getPartitionedQueue } from "../../shared/utils/partition";
 type Priority = "high" | "medium" | "low";
 
@@ -193,5 +193,100 @@ export async function createBatchJobs(req: Request, res: Response) {
       message: error.message,
       stack: error.stack,
     });
+  }
+}
+
+export async function listJobs(req: Request, res: Response) {
+  try {
+    const statusParam =
+      typeof req.query.status === "string"
+        ? req.query.status.toUpperCase()
+        : undefined;
+    const priorityParam =
+      typeof req.query.priority === "string"
+        ? req.query.priority.toUpperCase()
+        : undefined;
+    const userIdParam =
+      typeof req.query.userId === "string" ? req.query.userId.trim() : "";
+    const searchParam =
+      typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const rawLimit = Number(req.query.limit || 50);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.floor(rawLimit), 1), 200)
+      : 50;
+
+    const where: any = {};
+    if (
+      statusParam &&
+      ["QUEUED", "PROCESSING", "COMPLETED", "DLQ"].includes(statusParam)
+    ) {
+      where.status = statusParam as JobStatus;
+    }
+    if (
+      priorityParam &&
+      ["HIGH", "MEDIUM", "LOW"].includes(priorityParam)
+    ) {
+      where.priority = priorityParam as JobPriority;
+    }
+    if (userIdParam) {
+      where.userId = { contains: userIdParam, mode: "insensitive" };
+    }
+    if (searchParam) {
+      where.OR = [
+        { id: { contains: searchParam, mode: "insensitive" } },
+        { userId: { contains: searchParam, mode: "insensitive" } },
+        { type: { contains: searchParam, mode: "insensitive" } },
+      ];
+    }
+
+    const [jobs, grouped] = await Promise.all([
+      prisma.job.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take: limit,
+      }),
+      prisma.job.groupBy({
+        by: ["status"],
+        _count: { status: true },
+      }),
+    ]);
+
+    const counts: Record<string, number> = {
+      QUEUED: 0,
+      PROCESSING: 0,
+      COMPLETED: 0,
+      DLQ: 0,
+    };
+    for (const row of grouped) {
+      counts[row.status] = row._count.status;
+    }
+
+    return res.status(200).json({
+      jobs,
+      counts,
+      total: Object.values(counts).reduce((sum, n) => sum + n, 0),
+    });
+  } catch (error: any) {
+    console.error("List jobs error:", error);
+    return res.status(500).json({ message: error.message });
+  }
+}
+
+export async function getJobById(req: Request, res: Response) {
+  try {
+    const id = req.params.id;
+    if (typeof id !== "string" || !id.trim()) {
+      return res.status(400).json({ message: "Valid job ID is required" });
+    }
+
+    const job = await prisma.job.findUnique({ where: { id } });
+    if (!job) {
+      return res.status(404).json({ message: "Job not found" });
+    }
+
+    return res.status(200).json({ job });
+  } catch (error: any) {
+    console.error("Get job error:", error);
+    return res.status(500).json({ message: error.message });
   }
 }

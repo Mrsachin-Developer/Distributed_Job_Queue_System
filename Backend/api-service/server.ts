@@ -3,13 +3,22 @@ import dotenv from "dotenv";
 import jobRouter from "./routes/job.routes";
 import metricsRouter from "./routes/metrics.routes";
 import { connectRedis, redisClient } from "../shared/redis/redisClient";
-import { rateLimitMiddleware } from "./middleware/rateLimitMiddleware";
-import { backPressureMiddleware } from "./middleware/backPressure.middleware";
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const CORS_ORIGIN = process.env.CORS_ORIGIN || "*";
+
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", CORS_ORIGIN);
+  res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+  if (req.method === "OPTIONS") {
+    return res.sendStatus(204);
+  }
+  next();
+});
 
 app.use(
   express.json({
@@ -40,7 +49,7 @@ app.get("/health", async (req, res) => {
   }
 });
 
-app.use("/jobs", rateLimitMiddleware, backPressureMiddleware, jobRouter);
+app.use("/jobs", jobRouter);
 
 app.use("/metrics", metricsRouter);
 
